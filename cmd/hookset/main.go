@@ -24,9 +24,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Check if hookset version has changed and update hooks if needed
-	// (do this before any other operation)
-	commands.CheckAndUpdateHooks()
+	// Check if hookset version has changed and update hooks if needed.
+	// Skipped on the git-invoked hot path (exec/exec-event run on every commit):
+	// rewriting hooks mid-commit is slow and can pollute hook output.
+	if len(os.Args) > 1 && os.Args[1] != "exec" && os.Args[1] != "exec-event" {
+		commands.CheckAndUpdateHooks()
+	}
 
 	// Handle default behavior: no subcommand given
 	if len(os.Args) == 1 {

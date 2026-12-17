@@ -1,8 +1,11 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/bulga138/hookset/internal/scanner"
 	"github.com/bulga138/hookset/internal/templates"
 	"github.com/bulga138/hookset/internal/ui/init_view"
+	"github.com/bulga138/hookset/internal/version"
 	isatty "github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
@@ -26,6 +30,7 @@ var (
 	initRecursive     bool
 	initTemplate      string
 	initDirect        bool
+	initGlobal        bool
 )
 
 var initCmd = &cobra.Command{
@@ -50,6 +55,12 @@ them into a single hook configuration.`,
 		}
 
 		// 1. Handle Uninstall first
+		if initGlobal {
+			if initUninstall {
+				return runUninstallGlobal()
+			}
+			return runInitGlobal(initDryRun)
+		}
 		if initUninstall {
 			return runUninstall()
 		}
@@ -61,6 +72,7 @@ them into a single hook configuration.`,
 
 		var entries []manifest.Entry
 		var hooksetConf manifest.HooksetConf
+		syncingExisting := false
 
 		opts := manifest.ReadOptions{
 			StrictIncludes: initStrict,
@@ -202,9 +214,10 @@ them into a single hook configuration.`,
 					return fmt.Errorf("reading manifest: %w", err)
 				}
 				hooksetConf = mf.Hookset
+				syncingExisting = true
 
-				// Offer to add more hooks if file exists
-				if !initNoInteractive && !initInteractive && isatty.IsTerminal(os.Stdout.Fd()) {
+				// Offer to add more hooks, only when the user asked for the UI.
+				if initInteractive && isatty.IsTerminal(os.Stdout.Fd()) {
 					fmt.Printf("[hookset] %s already exists with %d hook(s).\n", manifest.Filename, len(entries))
 					fmt.Println("Choose action:")
 					fmt.Println("  1) Edit existing hooks")
@@ -251,9 +264,12 @@ them into a single hook configuration.`,
 			return nil
 		}
 
-		// 3. Determine TUI usage
+		// 3. Determine TUI usage.
+		// An existing manifest means "sync": install everything by default so
+		// editing .hookset.toml and re-running init needs no interaction.
+		// The TUI only opens when asked for (--interactive) or during first setup.
 		useTUI := initInteractive
-		if !initNoInteractive && !initInteractive {
+		if !syncingExisting && !initNoInteractive && !initInteractive {
 			useTUI = isatty.IsTerminal(os.Stdout.Fd())
 		}
 
@@ -344,8 +360,9 @@ them into a single hook configuration.`,
 
 		fmt.Println("[hookset] Done. Verify with: hookset list")
 
-		// Store the version that installed these hooks
+		// Store the version and manifest state that produced these hooks
 		storeVersion()
+		storeManifestHash(filepath.Join(root, manifest.Filename))
 
 		return nil
 	},
@@ -481,6 +498,62 @@ func buildExecEventCommand(event string) string {
 	return buildPresenceCheckPassthrough(installMsg, inner)
 }
 
+// dispatcherEvents are the git events the global dispatcher registers: one
+// [hook "hookset-<event>"] entry per event in ~/.gitconfig makes hookset run in
+// every repository on the machine, using that repo's .hookset.toml (if any).
+var dispatcherEvents = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch",
+	"pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+	"pre-rebase", "post-checkout", "post-merge", "pre-push", "post-rewrite",
+}
+
+// runInitGlobal installs the global dispatcher entries into ~/.gitconfig.
+func runInitGlobal(dryRun bool) error {
+	for _, event := range dispatcherEvents {
+		h := gitconfig.Hook{
+			Name:    "hookset-" + event,
+			Event:   event,
+			Command: buildGlobalDispatcherCommand(event),
+			Enabled: true,
+		}
+		if dryRun {
+			fmt.Printf("  + Would install: hookset-%s → hookset exec-event %s\n", event, event)
+			continue
+		}
+		if err := gitconfig.AddHook(h, git.ScopeGlobal); err != nil {
+			return fmt.Errorf("installing global hook %q: %w", h.Name, err)
+		}
+	}
+	if dryRun {
+		return nil
+	}
+	fmt.Println("[hookset] Global dispatcher installed in ~/.gitconfig.")
+	fmt.Println("         Repositories with a .hookset.toml now run their hooks automatically.")
+	return nil
+}
+
+// buildGlobalDispatcherCommand is buildExecEventCommand with --dispatcher, so
+// exec-event can step aside when the repo has its own hookset installation.
+func buildGlobalDispatcherCommand(event string) string {
+	const installMsg = "hookset is not installed. See: https://bulga138.github.io/hookset/"
+	inner := "hookset exec-event --dispatcher " + shellQuote(event) + ` "$@"`
+	return buildPresenceCheckPassthrough(installMsg, inner)
+}
+
+// runUninstallGlobal removes the dispatcher entries from ~/.gitconfig.
+func runUninstallGlobal() error {
+	fmt.Println("[hookset] Removing global dispatcher from ~/.gitconfig...")
+	for _, event := range dispatcherEvents {
+		if err := gitconfig.RemoveHook("hookset-"+event, git.ScopeGlobal); err != nil {
+			if !strings.Contains(err.Error(), "No such section") {
+				return fmt.Errorf("removing global hook for %q: %w", event, err)
+			}
+		}
+	}
+	fmt.Println("[hookset] Done.")
+	return nil
+}
+
 func init() {
 	initCmd.Flags().BoolVar(&initStrict, "strict", false,
 		"Treat missing include files as a fatal error instead of a warning")
@@ -498,6 +571,8 @@ func init() {
 		"Generate config from template (typescript, python, go, rust, monorepo)")
 	initCmd.Flags().BoolVar(&initDirect, "direct", false,
 		"Generate simple commands without hookset wrapper (no file filtering, no stash)")
+	initCmd.Flags().BoolVar(&initGlobal, "global", false,
+		"Install a global dispatcher in ~/.gitconfig (combine with --dry-run or --uninstall)")
 	rootCmd.AddCommand(initCmd)
 }
 
@@ -563,7 +638,8 @@ func discoverAndMergeRecursive(root string, opts manifest.ReadOptions) ([]manife
 			if dir != "." && len(e.Match) > 0 {
 				newMatch := make([]string, len(e.Match))
 				for i, m := range e.Match {
-					newMatch[i] = filepath.Join(dir, m)
+					// Git pathspecs use forward slashes even on Windows.
+					newMatch[i] = path.Join(filepath.ToSlash(dir), m)
 				}
 				adjusted.Match = newMatch
 			}
@@ -718,10 +794,15 @@ func shellQuote(s string) string {
 // versionKey is the git config key where we store the hookset version that installed the hooks.
 const versionKey = "hookset.version"
 
+// stableVersion identifies the build ignoring BuildTime, so rebuilding the same
+// commit does not trigger a hook rewrite.
+func stableVersion() string {
+	return version.Version + " (" + version.Commit + ")"
+}
+
 // storeVersion stores the current hookset version in git config.
 func storeVersion() {
-	version := buildVersion()
-	git.Run("config", string(git.ScopeLocal), versionKey, version)
+	git.Run("config", string(git.ScopeLocal), versionKey, stableVersion())
 }
 
 // getStoredVersion returns the stored hookset version from git config, or empty if not set.
@@ -733,8 +814,38 @@ func getStoredVersion() string {
 	return ""
 }
 
-// CheckAndUpdateHooks checks if the hookset version has changed and re-runs init if needed.
-// This ensures hooks are updated when hookset is upgraded to a new version with different settings.
+// manifestHashKey stores the hash of .hookset.toml the hooks were installed from.
+const manifestHashKey = "hookset.manifestHash"
+
+// manifestHash returns the sha256 of the manifest file, or "" if unreadable.
+func manifestHash(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// storeManifestHash records the current manifest hash in git config.
+func storeManifestHash(path string) {
+	if h := manifestHash(path); h != "" {
+		git.Run("config", string(git.ScopeLocal), manifestHashKey, h)
+	}
+}
+
+// getStoredManifestHash returns the stored manifest hash, or empty if not set.
+func getStoredManifestHash() string {
+	r := git.Run("config", string(git.ScopeLocal), manifestHashKey)
+	if r.OK {
+		return r.Stdout
+	}
+	return ""
+}
+
+// CheckAndUpdateHooks re-installs hooks when the hookset build or
+// .hookset.toml changed. Runs before commands other than exec/exec-event, so
+// hooks never get rewritten mid-commit.
 func CheckAndUpdateHooks() {
 	// Only check inside a git repo
 	root, err := git.RepoRoot()
@@ -748,11 +859,10 @@ func CheckAndUpdateHooks() {
 		return
 	}
 
-	// Check if any hook is managed by hookset (contains "hookset exec")
 	hasHooksetHooks := false
 	for _, name := range hooks {
 		h, err := gitconfig.GetHook(name, git.ScopeLocal)
-		if err == nil && strings.Contains(h.Command, "hookset exec") {
+		if err == nil && (strings.Contains(h.Command, "hookset exec") || strings.Contains(h.Command, "hookset exec-event")) {
 			hasHooksetHooks = true
 			break
 		}
@@ -761,37 +871,59 @@ func CheckAndUpdateHooks() {
 		return
 	}
 
-	// Compare versions
-	currentVersion := buildVersion()
+	tomlPath := filepath.Join(root, manifest.Filename)
 	storedVersion := getStoredVersion()
+	currentHash := manifestHash(tomlPath)
+	versionOutdated := storedVersion != stableVersion()
+	hashOutdated := currentHash != "" && getStoredManifestHash() != currentHash
+	if !versionOutdated && !hashOutdated {
+		return
+	}
 
-	if storedVersion != "" && storedVersion != currentVersion {
-		fmt.Println("[hookset] Version changed from", storedVersion, "to", currentVersion, "- updating hooks...")
-		// Re-run init with existing manifest to update hooks
-		// We need to re-read the manifest and re-install hooks
-		tomlPath := filepath.Join(root, manifest.Filename)
-		if _, err := os.Stat(tomlPath); err == nil {
-			opts := manifest.ReadOptions{}
-			entries, err := manifest.Read(tomlPath, opts)
-			if err == nil && len(entries) > 0 {
-				// Re-install all hooks with new wrapper commands
-				for _, entry := range entries {
-					// Remove old hook
-					_ = gitconfig.RemoveHook(entry.Name, git.ScopeLocal)
-					// Add new hook with updated wrapper
-					h := gitconfig.Hook{
-						Name:    entry.Name,
-						Event:   entry.Event,
-						Command: buildWrapperCommand(entry, false),
-						Matches: entry.Match,
-						Enabled: true,
-					}
-					_ = gitconfig.AddHook(h, git.ScopeLocal)
-				}
-				// Update stored version
-				storeVersion()
-				fmt.Println("[hookset] Hooks updated successfully.")
+	if versionOutdated {
+		fmt.Printf("[hookset] Hooks installed by %s, running %s - updating hooks...\n",
+			displayVersion(storedVersion), stableVersion())
+	} else {
+		fmt.Printf("[hookset] %s changed - updating hooks...\n", manifest.Filename)
+	}
+
+	mf, entries, err := manifest.ReadFile(tomlPath, manifest.ReadOptions{})
+	if err != nil || len(entries) == 0 {
+		// Nothing to re-install from (hooks added directly via `hookset add`).
+		storeVersion()
+		storeManifestHash(tomlPath)
+		return
+	}
+
+	actions := make(map[int]init_view.HookAction, len(entries))
+	for i := range entries {
+		actions[i] = init_view.ActionInstall
+	}
+	if orchestrator.IsEnabled(mf.Hookset.Experimental) {
+		if err := installParallelHooks(entries, actions); err != nil {
+			return
+		}
+	} else {
+		for _, entry := range entries {
+			_ = gitconfig.RemoveHook(entry.Name, git.ScopeLocal)
+			h := gitconfig.Hook{
+				Name:    entry.Name,
+				Event:   entry.Event,
+				Command: buildWrapperCommand(entry, false),
+				Matches: entry.Match,
+				Enabled: true,
 			}
+			_ = gitconfig.AddHook(h, git.ScopeLocal)
 		}
 	}
+	storeVersion()
+	storeManifestHash(tomlPath)
+	fmt.Println("[hookset] Hooks updated.")
+}
+
+func displayVersion(v string) string {
+	if v == "" {
+		return "an older hookset"
+	}
+	return v
 }
