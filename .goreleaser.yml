@@ -78,8 +78,23 @@ homebrew_casks:
     description: "Git 2.54 config-native hook manager — no Husky, no lint-staged"
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/hookset"]
+        # shortcut: needs GoReleaser v2.19+ (install_steps); v2.18.x releases fail with
+        # "field install_steps not found" until v2.19.0 is stable.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/hookset"], must_succeed: false
           end
+    # Homebrew < 6.0 has no `postflight_steps` stanza: fall back to the legacy
+    # `postflight` block so those clients keep installing.
+    custom_block: |
+      unless respond_to?(:postflight_steps)
+        def postflight_steps(&_block)
+          # public_send keeps `brew style` from seeing a legacy postflight stanza.
+          public_send(:postflight) do
+            if OS.mac?
+              system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/hookset"]
+            end
+          end
+        end
+      end
     skip_upload: auto
