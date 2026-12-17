@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -59,15 +60,7 @@ func Run(opts Options) int {
 	staged := git.StagedFiles()
 	log.step("Staged files (%d): %v", len(staged), staged)
 
-	// ── 2. Guard: linked worktrees are not supported in v1 ───────────────────
-
-	if git.IsLinkedWorktree() {
-		fmt.Fprintln(os.Stderr, "[hookset] error: linked worktrees are not supported in v1 — skipping hook")
-		fmt.Fprintln(os.Stderr, "         See https://bulga138.github.io/hookset/worktrees for details")
-		return 1
-	}
-
-	// ── 3. Filter by match patterns ───────────────────────────────────────────
+	// ── 2. Filter by match patterns ───────────────────────────────────────────
 
 	matched, err := git.MatchStagedFiles(staged, opts.Patterns)
 	if err != nil {
@@ -89,18 +82,8 @@ func Run(opts Options) int {
 
 	branch := git.CurrentBranch()
 	rawCmd := strings.Join(opts.Command, " ")
-	expandedCmd, hadToken := expandTokens(rawCmd, matched, opts.Event, branch)
-
-	// Rebuild command slice from the expanded string for the shell.
-	// The user's command is already wrapped in sh -c by buildWrapperCommand so
-	// we only need to pass it as a single string token here.
-	finalCommand := opts.Command
-	appendFiles := !hadToken // append matched files as args unless tokens did it
-	if hadToken {
-		// Replace the command slice with [sh, -c, expandedCmd].
-		finalCommand = []string{"sh", "-c", expandedCmd}
-		appendFiles = false
-	}
+	finalCommand, appendFiles := buildCommand(opts.Command, matched, opts.Event, branch)
+	hadToken := !appendFiles
 
 	// ── 5. Empty-files early-return (AFTER token expansion, A9) ──────────────
 	//
@@ -208,7 +191,8 @@ func Run(opts Options) int {
 			fmt.Fprintf(os.Stderr, "[hookset] %s exited with code %d — commit aborted\n",
 				opts.Command[0], code)
 		}
-		return exitCode
+		// Fall through: tools often fix files and then exit non-zero, so the
+		// re-staging below must still run before we report the failure.
 	}
 
 	// ── 9. Re-stage modified or deleted files ─────────────────────────────────
@@ -241,9 +225,42 @@ func Run(opts Options) int {
 		}
 	}
 
+	if exitCode != 0 {
+		return exitCode
+	}
+
 	log.info("Done ✓")
 
 	return 0
+}
+
+// buildCommand expands tokens in the command and decides whether matched
+// files are appended as trailing arguments.
+//
+// When the command is already a shell invocation (sh -c <script>, as written by
+// buildWrapperCommand), only the script is expanded and the wrapper is kept —
+// wrapping it again would make the shell re-parse the inner command. Otherwise
+// a token-bearing command is handed to sh -c so the quoted file list is split
+// into arguments.
+func buildCommand(command, matched []string, event, branch string) (final []string, appendFiles bool) {
+	expanded := make([]string, len(command))
+	hadToken := false
+	for i, arg := range command {
+		var ok bool
+		expanded[i], ok = expandTokens(arg, matched, event, branch)
+		hadToken = hadToken || ok
+	}
+	if !hadToken {
+		return command, true
+	}
+	if len(command) >= 3 && command[1] == "-c" {
+		// Already a shell invocation: keep the wrapper, expand only the script.
+		if filepath.Base(command[0]) == "sh" {
+			return append(git.ShellCommand(expanded[2]), expanded[3:]...), false
+		}
+		return expanded, false
+	}
+	return git.ShellCommand(strings.Join(expanded, " ")), false
 }
 
 // passthroughEvent returns true for git hook events that receive positional
@@ -277,7 +294,11 @@ func runCommand(command, files []string, log *logger) int {
 }
 
 func runOnce(command, files []string) int {
-	args := append(command[1:], files...)
+	// Copy into a fresh slice: append may otherwise write files into
+	// command's spare capacity and corrupt it for later invocations.
+	args := make([]string, 0, len(command)-1+len(files))
+	args = append(args, command[1:]...)
+	args = append(args, files...)
 	cmd := exec.Command(command[0], args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -294,6 +315,9 @@ func runOnce(command, files []string) int {
 }
 
 func runChunked(command, files []string, log *logger) int {
+	if len(files) == 0 {
+		return runOnce(command, nil)
+	}
 	baseLen := len(strings.Join(command, " ")) + 1
 	var chunk []string
 	chunkLen := baseLen
@@ -310,7 +334,9 @@ func runChunked(command, files []string, log *logger) int {
 	}
 
 	for _, f := range files {
-		fLen := len(f) + 1
+		// +3: a separating space plus up to two quotes cmd.exe adds around
+		// arguments containing spaces.
+		fLen := len(f) + 3
 		if chunkLen+fLen > windowsArgLimit && len(chunk) > 0 {
 			if code := flush(); code != 0 {
 				return code

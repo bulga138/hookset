@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -268,4 +270,33 @@ func CurrentBranch() string {
 		return ""
 	}
 	return r.Stdout
+}
+
+// ShellCommand returns the argv to run script through a POSIX shell.
+// On Windows sh is often not on PATH (it only is inside git's own hook
+// environment), so fall back to the sh bundled with Git for Windows.
+func ShellCommand(script string) []string {
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("sh"); err != nil {
+			if sh := gitBundledShell(); sh != "" {
+				return []string{sh, "-c", script}
+			}
+		}
+	}
+	return []string{"sh", "-c", script}
+}
+
+// gitBundledShell locates sh.exe next to the git executable's exec path.
+func gitBundledShell() string {
+	r := Run("--exec-path")
+	if !r.OK {
+		return ""
+	}
+	for _, rel := range []string{"../../../usr/bin/sh.exe", "../../../bin/sh.exe"} {
+		p := filepath.Join(r.Stdout, rel)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
 }
