@@ -141,7 +141,7 @@ func assetName(tag string) string {
 	if runtime.GOOS == "windows" {
 		ext = ".zip"
 	}
-	return fmt.Sprintf("hookset_%s_%s_%s%s", strings.TrimPrefix(tag, "v"), runtime.GOOS, arch(), ext)
+	return fmt.Sprintf("hookset_%s_%s_%s%s", strings.TrimPrefix(tag, "v"), runtime.GOOS, runtime.GOARCH, ext)
 }
 
 func download(url string) ([]byte, error) {
@@ -241,16 +241,6 @@ func replaceBinary(newBinary []byte) error {
 	}
 	_ = os.Remove(backupPath)
 	return nil
-}
-
-func arch() string {
-	if runtime.GOARCH == "amd64" {
-		return "x86_64"
-	}
-	if runtime.GOARCH == "arm64" {
-		return "arm64"
-	}
-	return runtime.GOARCH
 }
 
 func init() {

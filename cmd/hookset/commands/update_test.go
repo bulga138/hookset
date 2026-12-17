@@ -14,7 +14,7 @@ func TestAssetName(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		ext = ".zip"
 	}
-	want := fmt.Sprintf("hookset_1.2.3_%s_%s%s", runtime.GOOS, arch(), ext)
+	want := fmt.Sprintf("hookset_1.2.3_%s_%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	if got := assetName("v1.2.3"); got != want {
 		t.Errorf("assetName(v1.2.3) = %q, want %q", got, want)
 	}
