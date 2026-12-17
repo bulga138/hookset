@@ -9,7 +9,7 @@ ifeq ($(OS),Windows_NT)
     NULL_DEV = nul
     # On Windows, 'date' is interactive. We use git to get the date instead.
     # We use 'cmd /c' to ensure built-ins work if needed.
-    GET_DATE = git log -1 --format=%%cd 2>$(NULL_DEV)
+    GET_DATE = git log -1 --format=%cd 2>$(NULL_DEV)
     RM_CMD = if exist $(BINARY_NAME).exe del /F /Q $(BINARY_NAME).exe && if exist hookset.log del /F /Q hookset.log
     EXE_EXT = .exe
 else
