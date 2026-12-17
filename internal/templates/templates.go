@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/bulga138/hookset/internal/manifest"
 )
 
@@ -103,16 +104,12 @@ func Generate(names []string) (string, error) {
 		return "", err
 	}
 
-	// Convert entries to TOML string
 	var sb strings.Builder
-	for _, e := range entries {
-		fmt.Fprintf(&sb, `[[hooks]]
-name    = %q
-event   = %q
-match   = %v
-command = %q
-
-`, e.Name, e.Event, e.Match, e.Command)
+	doc := struct {
+		Hooks []manifest.Entry `toml:"hooks"`
+	}{Hooks: entries}
+	if err := toml.NewEncoder(&sb).Encode(doc); err != nil {
+		return "", err
 	}
 	return strings.TrimSpace(sb.String()), nil
 }
