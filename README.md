@@ -148,7 +148,6 @@ hookset/
 ## Known Limitations (v1)
 
 - **Partial staging:** If a file has some hunks staged and others not, the formatter will re-stage the entire file — including previously unstaged hunks. This matches lint-staged's behavior.
-- **Linked worktrees:** Not supported. `hookset exec` will detect and refuse to run in a linked worktree.
 - **Large files (>10 MB):** A warning is emitted; pass `--allow-large` to suppress.
 
 ## Using hookset?

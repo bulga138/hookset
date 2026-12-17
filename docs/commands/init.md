@@ -14,7 +14,11 @@ hookset init [flags]
 
 Each written command is a self-checking one-liner: if hookset is not installed the commit will fail with a clear installation message rather than a cryptic "command not found" error.
 
-Running `hookset init` multiple times is safe — it removes and rewrites each hook entry (idempotent).
+Running `hookset init` multiple times is safe — it removes and rewrites each hook entry (idempotent). With an existing `.hookset.toml` it syncs non-interactively by default, so after editing the manifest just run `hookset init` again; pass `--interactive` to open the TUI instead.
+
+### Global dispatcher
+
+`hookset init --global` installs one `[hook "hookset-<event>"]` entry per git event into `~/.gitconfig` instead of the repository config. Every repository on the machine then runs its own `.hookset.toml` hooks automatically — no per-clone setup. Repositories without a manifest are a silent no-op, and repositories with their own hookset installation are left alone (no double execution). Remove it with `hookset init --global --uninstall`.
 
 ## Flags
 
@@ -25,6 +29,7 @@ Running `hookset init` multiple times is safe — it removes and rewrites each h
 | `--interactive` | Force TUI selection mode |
 | `--no-interactive` | Skip TUI and install all hooks non-interactively |
 | `--uninstall` | Remove all hookset-managed hooks from git config |
+| `--global` | Install a global dispatcher in `~/.gitconfig` instead of repo hooks (combine with `--dry-run` or `--uninstall`) |
 
 ## Examples
 

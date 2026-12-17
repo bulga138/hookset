@@ -31,7 +31,7 @@ automatically sets `passthrough = true` for arg-style events (`commit-msg`,
 Storage options:
 
 - **Without `--manifest`** (flag form only): writes directly to `.git/config` (personal, uncommitted)
-- **With `--manifest`** or sugar form: appends to `.hookset.toml`; run `hookset init` to apply
+- **With `--manifest`** or sugar form: appends to `.hookset.toml` and installs it immediately
 - **With `--global`**: writes to `~/.gitconfig` (applies to all repos on this machine)
 
 ## Flags
@@ -53,9 +53,8 @@ hookset add commitlint commit-msg "npx commitlint --edit"
 # Flag form -- personal hook (uncommitted, git config only)
 hookset add typecheck --on pre-push -- tsc --noEmit
 
-# Flag form -- team hook (add to manifest)
+# Flag form -- team hook (add to manifest and install)
 hookset add eslint --match "*.ts" --match "*.js" --manifest -- npx eslint --cache --fix
-hookset init
 
 # Flag form -- global hook (this machine only)
 hookset add secrets --global --on pre-commit -- detect-secrets scan

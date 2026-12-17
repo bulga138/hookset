@@ -56,9 +56,8 @@ working tree and do not cause pop conflicts.
 
 ### Hook fails with "linked worktrees are not supported"
 
-**Cause:** You're running hookset from a linked worktree.
-
-**Solution:** Run from the main worktree instead. Linked worktrees are not supported in v1.
+This message only appears on hookset v1. Linked worktrees are supported since
+v2: upgrade hookset and re-run `hookset init`.
 
 ### Hook fails with "stash push failed"
 

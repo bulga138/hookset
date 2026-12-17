@@ -1,30 +1,15 @@
 # Worktrees
 
-## Linked Worktrees Not Supported in v1
+hookset works in linked worktrees (`git worktree add`).
 
-hookset v1 does **not support linked worktrees**. When running from a linked worktree, hooks will be skipped.
+Hooks are stored in the repository's shared git config, so they run in every
+worktree, while each worktree keeps its own index: staged files, stashing and
+re-staging stay scoped to the worktree you commit from.
 
-### Why?
+Two things to know:
 
-Linked worktrees share the same `.git` directory, which can cause:
-- Race conditions between multiple worktrees
-- Incorrect stash/pop behavior
-- Unpredictable hook execution
-
-### How It Works
-
-hookset detects linked worktrees by checking if `--git-dir` points to `.git/worktrees/<name>`:
-
-```bash
-git rev-parse --git-dir
-# Main worktree: /path/to/repo/.git
-# Linked worktree: /path/to/repo/.git/worktrees/feature
-```
-
-### Workaround
-
-For now, run hookset from the **main worktree only**.
-
-### Future Support
-
-Linked worktree support is planned for a future version. Track progress in the [GitHub issues](https://github.com/bulga138/hookset/issues).
+- `hookset init` in any worktree updates the hooks for all of them, since they
+  share one config.
+- Parallel mode (`hookset exec-event`) reads `.hookset.toml` at run time, so the
+  file must exist in the worktree you commit from (it does when it is
+  committed).
