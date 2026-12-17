@@ -24,10 +24,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 
+	"github.com/bulga138/hookset/internal/git"
 	"github.com/bulga138/hookset/internal/manifest"
 )
 
@@ -47,6 +47,8 @@ type Options struct {
 	Entries []manifest.Entry
 	// Verbose enables per-hook step output.
 	Verbose bool
+	// Args are git positional args forwarded to passthrough hooks.
+	Args []string
 }
 
 // IsEnabled returns true when parallel mode is active for the given
@@ -102,7 +104,7 @@ func Run(opts Options) []Result {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			code, out := runOne(e, opts.Verbose)
+			code, out := runOne(e, opts.Verbose, opts.Args)
 			mu.Lock()
 			results[i] = Result{Entry: e, ExitCode: code, Output: out}
 			mu.Unlock()
@@ -133,14 +135,20 @@ func FlushResults(results []Result, w io.Writer) int {
 }
 
 // runOne runs a single hook entry, capturing its combined output.
-func runOne(e manifest.Entry, verbose bool) (int, []byte) {
+func runOne(e manifest.Entry, verbose bool, args []string) (int, []byte) {
 	cmdStr := buildExecCommand(e)
-	var c *exec.Cmd
-	if runtime.GOOS == "windows" {
-		c = exec.Command("cmd", "/C", cmdStr) //nolint:gosec
-	} else {
-		c = exec.Command("sh", "-c", cmdStr) //nolint:gosec
+	if isPassthrough(e) && len(args) > 0 {
+		quoted := make([]string, len(args))
+		for i, a := range args {
+			quoted[i] = shellQuote(a)
+		}
+		cmdStr += " " + strings.Join(quoted, " ")
 	}
+	// Commands are POSIX-quoted (see buildExecCommand), so they must run under
+	// a POSIX shell on every platform - cmd.exe would mis-parse quotes and
+	// redirections.
+	argv := git.ShellCommand(cmdStr)
+	c := exec.Command(argv[0], argv[1:]...) //nolint:gosec
 	c.Env = os.Environ()
 	if e.Cwd != "" {
 		c.Dir = e.Cwd
