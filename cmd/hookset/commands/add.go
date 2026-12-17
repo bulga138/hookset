@@ -35,7 +35,7 @@ Full form:
   hookset add <name> [--on <event>] [--match <pat>]... [--manifest] -- <command>
 
   Without --manifest: writes directly to .git/config (personal, uncommitted).
-  With --manifest:    appends to .hookset.toml only; run hookset init to apply.
+  With --manifest:    appends to .hookset.toml and installs it immediately.
   With --global:      writes to ~/.gitconfig (applies to all repos on this machine).
 
 Examples:
@@ -136,8 +136,8 @@ func addToManifest(entry manifest.Entry) error {
 		return fmt.Errorf("updating manifest: %w", err)
 	}
 	fmt.Printf("[hookset] Added %q to %s\n", entry.Name, manifest.Filename)
-	fmt.Println("         Run hookset init to install.")
-	return nil
+	// Apply immediately so the user never has to remember to re-run init.
+	return runInitNonInteractive()
 }
 
 func addToConfig(entry manifest.Entry, scope git.Scope) error {
