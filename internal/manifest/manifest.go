@@ -195,6 +195,7 @@ func Write(path string, entries []Entry) error {
 	}
 	f := File{
 		Include: existing.Include,
+		Hookset: existing.Hookset,
 		Hooks:   entries,
 	}
 
